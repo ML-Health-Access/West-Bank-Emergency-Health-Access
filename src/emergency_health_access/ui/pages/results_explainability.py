@@ -267,7 +267,10 @@ def confusion_chart(matrix: dict, class_mapping: dict) -> tuple[alt.Chart, pd.Da
 
 def importance_chart(data: pd.DataFrame, value: str, *, error: str | None = None,
                      title: str) -> alt.Chart:
-    base = alt.Chart(data).encode(y=alt.Y("Feature:N", sort="-x", title=None))
+    # A layered chart drops sort="-x", and the default axis hides labels it finds too close together.
+    order = data.sort_values(value, ascending=False)["Feature"].tolist()
+    features = alt.Y("Feature:N", sort=order, title=None, axis=alt.Axis(labelOverlap=False, labelLimit=260))
+    base = alt.Chart(data).encode(y=features)
     bars = base.mark_bar(color=SINGLE_HUE, cornerRadiusEnd=4, height={"band": 0.7}).encode(
         x=alt.X(f"{value}:Q", title=title),
         tooltip=["Feature", alt.Tooltip(f"{value}:Q", format=".4f"),
@@ -277,7 +280,7 @@ def importance_chart(data: pd.DataFrame, value: str, *, error: str | None = None
     if error:
         data = data.assign(low=data[value] - data[error], high=data[value] + data[error])
         layers = bars + alt.Chart(data).mark_rule(color="#666666").encode(
-            y=alt.Y("Feature:N", sort="-x"), x="low:Q", x2="high:Q"
+            y=features, x="low:Q", x2="high:Q"
         )
     return layers.properties(height=max(160, 24 * len(data)))
 

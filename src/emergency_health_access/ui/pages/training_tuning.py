@@ -361,6 +361,7 @@ def render(*, root, selection, **_):
 
     if st.button(
         "Train Selected Models",
+        type="primary",
         disabled=not selected
     ):
 

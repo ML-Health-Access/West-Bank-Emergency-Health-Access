@@ -61,6 +61,12 @@ DESCRIPTIONS = {
                              "selected by the final evaluation is preselected.",
 }
 
+BRAND = """<div class="eha-brand"><svg viewBox="0 0 38 38" aria-hidden="true">
+<rect width="38" height="38" rx="10" fill="#0B7480"/>
+<path d="M19 6c-5.5 0-9.5 4.1-9.5 9.4C9.5 22.300 19 32 19 32s9.500-9.700 9.500-16.600C28.500 10.100 24.500 6 19 6Z" fill="#fff"/>
+<path d="M17.200 10.500h3.600v3.400h3.400v3.600h-3.400v3.400h-3.600v-3.400h-3.400v-3.600h3.400z" fill="#0B7480"/></svg>
+<div><strong>Emergency Health Access</strong><span>West Bank · ML and GIS</span></div></div>"""
+
 
 def _sidebar_radio(label, pages, current, key):
     names = list(pages)
@@ -82,8 +88,7 @@ def render(root: Path, predictor: Predictor | None = None, *, scenario_handlers=
     if selection.model_id not in registry:
         selection.select_model(None)
 
-    st.sidebar.title("Emergency Health Access")
-    st.sidebar.caption("West Bank · ML and GIS decision support")
+    st.sidebar.markdown(BRAND, unsafe_allow_html=True)
     mode = st.sidebar.radio("Mode", ["Machine Learning", "GIS"], key="app_mode", horizontal=True)
     if mode == "Machine Learning":
         page = _sidebar_radio("ML page", ML_PAGES, selection.ml_page, "ml_page_widget")
