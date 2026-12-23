@@ -15,6 +15,7 @@ from emergency_health_access.assistant.messages import text
 from emergency_health_access.assistant.provider import ProviderError
 from emergency_health_access.assistant.tools import language
 from emergency_health_access.gis.access_risk import FIXTURE_EXAMPLES
+from emergency_health_access.ui import components as ui
 
 CONTEXT = "gis_ask_context"
 TURN = "gis_ask_turn"
@@ -145,15 +146,15 @@ def deployed_revision(root):
 
 
 def controls(root, risk_text):
-    st.subheader("Ask GIS")
-    st.caption("Ask in Arabic or English. Questions go to a language-model provider. Keep personal details out of questions and use only demo or synthetic risk records.")
-    with st.form("gis_ask_form", clear_on_submit=True):
+    with st.form("gis_ask_form", clear_on_submit=True, border=False):
         question = st.text_input(
             "Ask GIS question", key="gis_ask_question", max_chars=MAX_QUESTION,
             placeholder="وين أقرب مستشفى من نابلس؟",
         )
-        ask = st.form_submit_button("Ask GIS", type="primary")
-    if st.button("New GIS chat", key="gis_ask_reset"):
+        ask = st.form_submit_button("Ask GIS", type="primary", width="stretch", icon=":material/send:")
+    st.caption("Ask in Arabic or English. Questions go to a language-model provider. Keep personal details "
+               "out of questions and use only demo or synthetic risk records.")
+    if st.button("New GIS chat", key="gis_ask_reset", icon=":material/add_comment:", type="tertiary"):
         reset()
     elif ask:
         _run(root, question, risk_text)
@@ -239,7 +240,7 @@ def context_panel(sources):
             sources[dataset_id].title if dataset_id in sources else dataset_id
             for dataset_id in state["source_ids"]
         ))
-    st.caption("GIS context · " + " · ".join(details))
+    ui.context_chips("Current context", details)
 
 
 def scenario_result(response):

@@ -1,7 +1,6 @@
 """Shared local GIS map and results for the five scenario interfaces."""
 from collections import Counter
 
-import pydeck as pdk
 import streamlit as st
 
 from emergency_health_access.gis.coverage import (
@@ -13,6 +12,7 @@ from emergency_health_access.gis.routing import FACILITY_CLASSES, GISError, rout
 from emergency_health_access.gis.scenario_requests import SCENARIOS, dispatch
 from emergency_health_access.registry.gis_catalog import CatalogError
 from emergency_health_access.ui import components as ui
+from emergency_health_access.ui import map_view
 from emergency_health_access.ui.pages import ask_gis, gis_results
 
 
@@ -28,37 +28,42 @@ def show_evidence(sources):
                 st.link_button("Open source", link)
 
 
-def route_panel(data):
+def route_panel(data, alternate=None):
     facility = data["facility"]
-    st.subheader(facility["facility_name"])
-    st.caption(f"{facility['facility_class'].replace('_', ' ').title()} · "
-               f"Facility record verification: {facility['verification_status']}")
-    distance, duration = st.columns(2)
-    distance.metric("Network distance", f"{data['total_length_m'] / 1000:.2f} km")
-    duration.metric("Estimated network time", f"{data['total_minutes']:.1f} min")
-    st.caption(f"Route status: {data['verification_status'].replace('_', ' ')} · "
-               f"Facility source: {facility['source_dataset']} ({facility['source_date']})")
-    st.caption(f"Emergency capability verification: "
-               f"{facility['emergency_capability_verification'].replace('_', ' ')}")
+    ui.result_header(SCENARIOS["nearest_facility"], facility["facility_name"],
+                     f"{facility['facility_class'].replace('_', ' ').capitalize()} · "
+                     f"Facility record verification: {facility['verification_status'].replace('_', ' ')}")
+    figures = [("Network distance", f"{data['total_length_m'] / 1000:.2f} km", None),
+               ("Estimated network time", f"{data['total_minutes']:.1f} min", None)]
+    if alternate:
+        extra = alternate["total_minutes"] - data["total_minutes"]
+        figures += [("Alternate distance", f"{alternate['total_length_m'] / 1000:.2f} km", None),
+                    ("Alternate time", f"{alternate['total_minutes']:.1f} min",
+                     f"{extra:.2f} estimated minutes longer than the main route.")]
+    ui.metrics(figures)
     for warning in data["warnings"]:
         st.warning(warning)
+    st.caption(f"Route status: {data['verification_status'].replace('_', ' ')} · "
+               f"Facility source: {facility['source_dataset']} ({facility['source_date']}) · "
+               f"Emergency capability: {facility['emergency_capability_verification'].replace('_', ' ')}")
 
 
-def coverage_panel(root, coverage, *, snapshot=False):
+def coverage_panel(root, coverage, controls, *, snapshot=False):
     if snapshot:
         threshold = coverage["threshold_min"]
         rows = coverage["rows"]
         snap_limit = coverage["snap_limit_m"]
-        st.caption(f"Coverage threshold · {threshold} minutes")
+        controls.caption(f"Coverage threshold · {threshold} minutes")
     else:
-        threshold = st.radio("Coverage threshold (minutes)", THRESHOLDS, horizontal=True,
-                             key="gis_coverage_threshold")
+        threshold = controls.radio("Coverage threshold (minutes)", THRESHOLDS, horizontal=True,
+                                   key="gis_coverage_threshold")
         rows = coverage_view(coverage, threshold)
         snap_limit = coverage["snap_limit"]
         ask_gis.context()["measurement"]["threshold_min"] = threshold
     counts = Counter(row["Coverage"] for row in rows)
-    for column, status in zip(st.columns(len(COVERAGE_COLORS)), COVERAGE_COLORS):
-        column.metric(status, counts[status])
+    with st.container(key="gis_coverage_kpis"):
+        for column, status in zip(st.columns(len(COVERAGE_COLORS)), COVERAGE_COLORS):
+            column.metric(status, counts[status])
     metadata = coverage["metadata"]
     st.caption(f"Baseline reviewed {metadata['review_date']} · "
                f"Population reference {metadata['population_reference_year']} · "
@@ -76,81 +81,17 @@ def coverage_panel(root, coverage, *, snapshot=False):
     return rows, overlay
 
 
-def draw_map(service, primary, alternate, extra, picked, *, coverage_rows=None):
-    show_places = st.checkbox("Localities", value=True, key="gis_show_places")
-    show_routes = st.checkbox("Routes", value=True, key="gis_show_routes")
-    show_facility = st.checkbox("Route endpoints", value=True, key="gis_show_facility")
-    layers = []
-    labels = []
-    if show_places:
-        places = [{"place_id": key, "name": f"{row['community_name_en']} · {row['governorate']}",
-                   "position": [row["longitude"], row["latitude"]]}
-                  for key, row in service.places.items()]
-        layers.append(pdk.Layer("ScatterplotLayer", places, id="gis-localities",
-                                get_position="position", get_fill_color=[99, 112, 128],
-                                get_radius=95, radius_min_pixels=3, pickable=True))
-        labels.append("Grey · locality")
-    center = primary["origin"] if primary else (None if extra else picked)
-    for route_data in (alternate, primary):
-        if show_routes and route_data and route_data["geometry"] is not None:
-            is_alternate = route_data["route_kind"] == "alternate"
-            color = [216, 132, 32] if is_alternate else [38, 99, 188]
-            label = "Orange · alternate route" if is_alternate else "Blue · main route"
-            layers.append(pdk.Layer("GeoJsonLayer", {"type": "Feature", "geometry": route_data["geometry"],
-                                                      "properties": {}}, id=route_data["route_kind"],
-                                    get_line_color=color, line_width_min_pixels=4))
-            labels.append(label)
-    if show_facility and primary:
-        markers = [
-            {"position": [point["longitude"], point["latitude"]], "color": color}
-            for point, color in ((primary["origin"], [38, 99, 188]),
-                                 (primary["facility"], [170, 56, 69]))
-        ]
-        layers.append(pdk.Layer("ScatterplotLayer", markers, id="gis-endpoints", get_position="position",
-                                get_fill_color="color", get_radius=130, radius_min_pixels=6))
-        labels.append("Blue dot · origin  |  Red dot · facility")
-    for i, layer in enumerate(extra):
-        layer_id = layer.get("key", f"gis-overlay-{i}")
-        if st.checkbox(layer["label"], value=True, key=f"gis_overlay_{layer_id}"):
-            color = layer.get("color", [102, 51, 153])
-            layers.append(pdk.Layer("GeoJsonLayer", layer["geometry"], id=layer_id,
-                                    pickable=layer.get("interactive", True),
-                                    get_line_color=color, get_fill_color=[*color, 140],
-                                    line_width_min_pixels=layer.get("line_width", 3), point_radius_min_pixels=5))
-            labels.append(f"{layer.get('legend', 'Purple')} · {layer['label']}")
-    if coverage_rows:
-        points = [{
-            "place_id": row["Community ID"],
-            "name": f"{row['Community']} · {row['Coverage']}",
-            "status": row["Coverage"],
-            "position": [row["Longitude"], row["Latitude"]],
-            "color": COVERAGE_COLORS[row["Coverage"]],
-        } for row in coverage_rows]
-        layers.append(pdk.Layer("ScatterplotLayer", points, id="gis-coverage-community",
-                                get_position="position", get_fill_color="color",
-                                get_radius=140, radius_min_pixels=5, pickable=True))
-        st.caption("  |  ".join(f"{color} · {status}" for color, status in
-                              zip(("Teal", "Amber", "Red", "Grey"), COVERAGE_COLORS)))
-        center = None
-
-    event = st.pydeck_chart(
-        pdk.Deck(layers=layers, map_style=None, initial_view_state=pdk.ViewState(
-            longitude=center["longitude"] if center else 35.23,
-            latitude=center["latitude"] if center else 31.95,
-            zoom=11 if center else 8.25,
-            min_zoom=7.75,
-        ), tooltip={"text": "{name}"}),
-        key="gis_map", height=660, selection_mode="single-object", on_select="rerun",
-    )
-    if labels:
-        st.caption("  |  ".join(labels))
-    selected = event["selection"]["objects"].get("gis-localities", [])
+def draw_map(service, primary, alternate, extra, picked, *, toolbar, coverage_rows=None,
+             title="West Bank overview"):
+    picking = st.session_state.get("gis_origin_mode") == "On map"
+    selected = map_view.draw(service, primary, alternate, extra, picked, toolbar=toolbar,
+                             coverage_rows=coverage_rows, title=title, picking=picking)
     if selected and selected[0].get("place_id") in service.places:
         ask_gis.sync_map_place(service.places[selected[0]["place_id"]])
-        st.caption(f"Map selection: {selected[0]['name']}. Choose Map selection as the manual origin.")
+        if not picking:
+            st.caption(f"Map selection: {selected[0]['name']}. Choose On map to use it as the starting point.")
     else:
         ask_gis.sync_map_place(None)
-    st.caption("[© OpenStreetMap contributors](https://www.openstreetmap.org/copyright)")
 
 
 def render(*, root, selection, scenario_handlers=None, **_):
@@ -169,56 +110,71 @@ def render(*, root, selection, scenario_handlers=None, **_):
         st.error(f"GIS data unavailable. {exc}")
 
 
-def _render(service, selection, scenario_handlers):
-    ui.intro("Find the nearest facility, check coverage, compare a road closure, analyse access "
-             "risk or rank candidate centres. Ask in Arabic or English, or use the manual controls.")
-    st.markdown('<div class="eha-rtl eha-intro" lang="ar" dir="rtl">مساعد التخطيط للوصول الصحي الطارئ في الضفة الغربية — '
-            'اسأل بالعربية أو الإنجليزية، أو استخدم أدوات التحكم اليدوية.</div>', unsafe_allow_html=True)
-    ui.badges([(name, "brand") for name in SCENARIOS.values()] +
-              [("Modelled travel times, not live", "warning")])
-    st.caption("Historical and modelled GIS analysis. Distances and times use the supplied road graph.")
-    mode = st.radio("Origin input", ["Locality", "Coordinates", "Map selection"], horizontal=True)
-    place = None
+def _origin_controls(service):
+    ui.section("1", "Choose a starting point")
+    mode = st.segmented_control("Origin input", ["Locality", "Coordinates", "On map"], default="Locality",
+                                key="gis_origin_mode", label_visibility="collapsed", width="stretch") or "Locality"
     if mode == "Locality":
         place_id = st.selectbox("Locality", list(service.places), index=None, key="gis_locality",
+                                placeholder=f"Search {len(service.places)} localities",
                                 format_func=lambda key: (f"{service.places[key]['community_name_en']} · "
                                                          f"{service.places[key]['governorate']} · {key}"))
-        place = service.places.get(place_id)
-    elif mode == "Coordinates":
+        return service.places.get(place_id)
+    if mode == "Coordinates":
         lon, lat = st.columns(2)
-        place = {"longitude": lon.number_input("Longitude", -180.0, 180.0, 35.24, format="%.6f"),
-                 "latitude": lat.number_input("Latitude", -90.0, 90.0, 31.93, format="%.6f")}
+        return {"longitude": lon.number_input("Longitude", -180.0, 180.0, 35.24, format="%.6f"),
+                "latitude": lat.number_input("Latitude", -90.0, 90.0, 31.93, format="%.6f")}
+    place = service.places.get(st.session_state.get("gis_map_place"))
+    if place:
+        st.success(f"{place['community_name_en']} · {place['governorate']}", icon=":material/location_on:")
     else:
-        place = service.places.get(st.session_state.get("gis_map_place"))
-        if place:
-            st.write(place["community_name_en"])
-        else:
-            st.info("Select a locality on the map below.")
+        st.info("Click a locality dot on the map.", icon=":material/touch_app:")
+    return place
 
-    ask_gis.sync_control_place(place)
-    with st.expander("Demo or synthetic risk inputs"):
-        risk_input = st.text_area(
-            "Risk inputs (JSON)", key="gis_risk_inputs",
-            help="Enter synthetic features or community records. A blank input uses a packaged example.",
-        )
 
-    with st.form("gis_request"):
-        query = st.text_input("GIS request", placeholder="Nearest hospital from Nablus")
-        with st.expander("Risk, ranking and evidence options"):
-            risk_level = st.selectbox("Risk aggregation", ["community", "governorate"])
-            ranking_threshold = st.selectbox("Candidate coverage threshold (minutes)", THRESHOLDS, index=2)
-            use_risk = st.checkbox("Use the last community risk aggregate for ranking")
-            evidence_question = st.text_input("Evidence question",
-                                              placeholder="Use the default evidence query for the selected scenario")
-        facility_class = st.selectbox("Facility class", [None, *FACILITY_CLASSES],
-                                      format_func=lambda value: value.replace("_", " ").title()
-                                      if value else "Any emergency-indicated facility")
-        find_alternate = st.checkbox("Show an alternate route if available", value=True)
-        submitted = st.form_submit_button("Run GIS request")
-        show_coverage = st.form_submit_button("Show coverage gaps")
-        show_closure = st.form_submit_button("Compare road closure")
-        show_risk = st.form_submit_button("Analyze access risk")
-        show_ranking = st.form_submit_button("Rank candidate centres")
+def _render(service, selection, scenario_handlers):
+    ui.bilingual_intro("Find the nearest facility, check coverage, compare a road closure or rank new centres.",
+                       "مساعد التخطيط للوصول الصحي الطارئ في الضفة الغربية")
+    with st.container(key="gis_workspace"):
+        panel, stage = st.columns([0.33, 0.67], gap="medium")
+    with panel.container(key="gis_panel"):
+        place = _origin_controls(service)
+        ask_gis.sync_control_place(place)
+        ui.section("2", "Run an analysis")
+        manual_tab, ask_tab = st.tabs([":material/tune: Analyses", ":material/forum: Ask GIS · اسأل"])
+
+    with manual_tab:
+        with st.form("gis_request", border=False):
+            query = st.text_input("GIS request", placeholder="Nearest hospital from Nablus")
+            facility_class = st.selectbox("Facility class", [None, *FACILITY_CLASSES],
+                                          format_func=lambda value: value.replace("_", " ").title()
+                                          if value else "Any emergency-indicated facility")
+            find_alternate = st.checkbox("Show an alternate route if available", value=True)
+            submitted = st.form_submit_button("Run GIS request", type="primary", width="stretch",
+                                              icon=":material/route:")
+            st.markdown('<div class="eha-or"><span>or analyse the whole West Bank</span></div>',
+                        unsafe_allow_html=True)
+            left, right = st.columns(2, gap="small")
+            show_coverage = left.form_submit_button("Show coverage gaps", width="stretch",
+                                                    icon=":material/radar:")
+            show_closure = right.form_submit_button("Compare road closure", width="stretch",
+                                                    icon=":material/block:")
+            show_risk = left.form_submit_button("Analyze access risk", width="stretch",
+                                                icon=":material/monitoring:")
+            show_ranking = right.form_submit_button("Rank candidate centres", width="stretch",
+                                                    icon=":material/add_location_alt:")
+            with st.expander("Risk, ranking and evidence options"):
+                risk_level = st.selectbox("Risk aggregation", ["community", "governorate"])
+                ranking_threshold = st.selectbox("Candidate coverage threshold (minutes)", THRESHOLDS, index=2)
+                use_risk = st.checkbox("Use the last community risk aggregate for ranking")
+                evidence_question = st.text_input(
+                    "Evidence question", placeholder="Use the default evidence query for the selected scenario")
+        with st.expander("Demo or synthetic risk inputs"):
+            risk_input = st.text_area(
+                "Risk inputs (JSON)", key="gis_risk_inputs",
+                help="Enter synthetic features or community records. A blank input uses a packaged example.",
+            )
+        notices = st.container()
     if show_coverage:
         query = "coverage"
     if show_closure:
@@ -285,13 +241,14 @@ def _render(service, selection, scenario_handlers):
                     place = origin
             ask_gis.sync_manual_result(result, place, threshold=threshold, facility_class=facility_class)
         except (GISError, ScenarioError) as exc:
-            st.error(str(exc))
+            notices.error(str(exc))
         except (OSError, ValueError, KeyError) as exc:
-            st.error(f"GIS scenario could not run. {exc}")
+            notices.error(f"GIS scenario could not run. {exc}")
 
-    ask_gis.controls(service.root, risk_input)
-    response = ask_gis.response_panel(service.root, risk_input)
-    ask_gis.context_panel(service.sources)
+    with ask_tab:
+        ask_gis.controls(service.root, risk_input)
+        response = ask_gis.response_panel(service.root, risk_input)
+        ask_gis.context_panel(service.sources)
     if response:
         result = ask_gis.scenario_result(response)
         risk = result.get("risk", {})
@@ -303,44 +260,56 @@ def _render(service, selection, scenario_handlers):
     primary, alternate = result.get("route"), result.get("alternate")
     coverage_rows = None
     overlays = list(result.get("layers", []))
-    if result:
-        st.subheader(SCENARIOS[result["scenario_id"]])
-        if primary:
-            route_panel(primary)
-            if alternate:
-                st.write(f"Alternate route · {alternate['total_length_m'] / 1000:.2f} km · "
-                         f"{alternate['total_minutes']:.1f} estimated min")
-            if result.get("alternate_warning"):
-                st.info(result["alternate_warning"])
-            show_evidence(primary["evidence"])
+    title = SCENARIOS[result["scenario_id"]] if result else "West Bank overview"
+    # Results are computed first because their controls decide what the map shows.
+    map_area, results_area = stage.container(key="gis_stage"), stage.container(key="gis_results")
+    toolbar = map_area.container(key="gis_map_toolbar", horizontal=True, vertical_alignment="center")
+    map_controls = map_area.container(key="gis_map_controls")
+    with results_area:
+        if result:
+            if primary:
+                route_panel(primary, alternate)
+                if result.get("alternate_warning"):
+                    st.info(result["alternate_warning"])
+                show_evidence(primary["evidence"])
+            else:
+                ui.result_header("Results", title)
+                if result["status"] == "awaiting_backend":
+                    st.info("Scenario selected. Results will appear when its backend is connected.")
+                for warning in result.get("warnings", []):
+                    st.warning(warning)
+                coverage = result.get("coverage")
+                snapshot = result.get("coverage_snapshot")
+                if coverage is not None or snapshot is not None:
+                    coverage_rows, coverage_overlay = coverage_panel(
+                        service.root, snapshot if snapshot is not None else coverage, map_controls,
+                        snapshot=snapshot is not None,
+                    )
+                    if coverage_overlay:
+                        overlays.append(coverage_overlay)
+                if result.get("rows"):
+                    st.dataframe(result["rows"])
+                if "closure" in result:
+                    overlays.extend(gis_results.closure_panel(service.root, result["closure"]))
+                for key, panel in (("risk", gis_results.risk_panel), ("ranking", gis_results.ranking_panel)):
+                    if key in result:
+                        overlays.extend(panel(result[key]))
+                show_evidence(result.get("evidence", []))
+            gis_results.show_document_evidence(result.get("cited_documents"))
         else:
-            if result["status"] == "awaiting_backend":
-                st.info("Scenario selected. Results will appear when its backend is connected.")
-            for warning in result.get("warnings", []):
-                st.warning(warning)
-            coverage = result.get("coverage")
-            snapshot = result.get("coverage_snapshot")
-            if coverage is not None or snapshot is not None:
-                coverage_rows, coverage_overlay = coverage_panel(
-                    service.root, snapshot if snapshot is not None else coverage,
-                    snapshot=snapshot is not None,
-                )
-                if coverage_overlay:
-                    overlays.append(coverage_overlay)
-            if result.get("rows"):
-                st.dataframe(result["rows"])
-            show_evidence(result.get("evidence", []))
-            if "closure" in result:
-                overlays.extend(gis_results.closure_panel(service.root, result["closure"]))
-            for key, panel in (("risk", gis_results.risk_panel), ("ranking", gis_results.ranking_panel)):
-                if key in result:
-                    overlays.extend(panel(result[key]))
-        gis_results.show_document_evidence(result.get("cited_documents"))
-    draw_map(service, primary, alternate, overlays, ask_gis.context()["active_place"],
-             coverage_rows=coverage_rows)
+            ui.empty("Pick a starting point or run an analysis",
+                     "The map shows emergency-indicated facilities and localities. Results appear here.")
+    with map_area:
+        draw_map(service, primary, alternate, overlays, ask_gis.context()["active_place"],
+                 toolbar=toolbar, coverage_rows=coverage_rows, title=title)
+    _source_panel(service, selection)
 
+
+def _source_panel(service, selection):
     spatial = [s for s in service.sources.values() if s.geometry_type != "none"]
-    if spatial:
+    if not spatial:
+        return
+    with st.expander("About the spatial data sources", icon=":material/database:"):
         ids = [s.dataset_id for s in spatial]
         current = selection.gis_source_id
         def select_source():

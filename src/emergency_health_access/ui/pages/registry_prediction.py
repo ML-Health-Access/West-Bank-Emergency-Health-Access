@@ -72,7 +72,7 @@ def render(*, selection, registry, predictor, preferred_model_id=None, **_):
             with columns[index % 3]:
                 features[field] = feature_input(field, spec, previous.get(field))
         submitted = st.form_submit_button("Validate inputs" if not runnable
-                                          else "Run prediction")
+                                          else "Run prediction", type="primary")
     if not submitted:
         return
 
