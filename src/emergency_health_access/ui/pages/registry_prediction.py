@@ -6,15 +6,24 @@ from emergency_health_access.ui import components as ui
 
 
 def feature_input(field, spec, previous):
+    """Render one schema field; ``previous`` fills it only when the form is first shown.
+
+    A stable key and no changing default keep the widget's identity, so edits made after a
+    prediction are not replaced by the values submitted before it.
+    """
     label = field.replace("_", " ").capitalize()
+    key = f"prediction_{field}"
     if "enum" in spec:
         options = spec["enum"]
-        return st.selectbox(label, options, index=options.index(previous) if previous in options else 0)
+        if key not in st.session_state:
+            st.session_state[key] = previous if previous in options else options[0]
+        return st.selectbox(label, options, key=key)
     minimum = spec["minimum"]
-    value = minimum if previous is None else previous
-    if spec["type"] == "number":
-        return st.number_input(label, min_value=float(minimum), value=float(value))
-    return st.number_input(label, min_value=minimum, value=value, step=1)
+    number = float if spec["type"] == "number" else int
+    if key not in st.session_state:
+        st.session_state[key] = number(minimum if previous is None else previous)
+    return st.number_input(label, min_value=number(minimum), step=None if number is float else 1,
+                           key=key)
 
 
 def show_prediction(response, entry):
