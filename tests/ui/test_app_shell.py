@@ -59,6 +59,38 @@ class AppShellTest(unittest.TestCase):
         self.assertEqual(app.title[0].value, "Registry & Prediction")
         self.assertEqual(app.session_state.selections.request, sample_request())
 
+    def test_prediction_form_keeps_edits_made_after_a_prediction(self):
+        app = AppTest.from_file(str(ROOT / "app.py"), default_timeout=30).run()
+        app.sidebar.radio[1].set_value("Registry & Prediction").run()
+
+        def field(label):
+            return next(box for box in [*app.number_input, *app.selectbox] if box.label == label)
+
+        def submit(**values):
+            for name, value in values.items():
+                field(name.replace("_", " ").capitalize()).set_value(value)
+            next(button for button in app.button if button.label == "Run prediction").click().run()
+            self.assertFalse(app.exception)
+            self.assertFalse(app.error)
+            features = app.session_state.selections.request["features"]
+            self.assertEqual({name: features[name] for name in values}, values)
+            return app.session_state.selections.response
+
+        far = submit(locality_type="rural", closest_health_facility_distance_km=9.0,
+                     estimated_travel_time_minutes=40.0)
+        near = submit(closest_health_facility_distance_km=1.0, estimated_travel_time_minutes=5.0)
+        self.assertLess(near["score"], far["score"])
+        submit(locality_type="camp", estimated_travel_time_minutes=12.0)
+
+        # The last submitted values return after visiting another page, and stay editable.
+        app.sidebar.radio[1].set_value("Overview").run()
+        app.sidebar.radio[1].set_value("Registry & Prediction").run()
+        self.assertEqual(field("Locality type").value, "camp")
+        self.assertEqual(field("Closest health facility distance km").value, 1.0)
+        self.assertEqual(field("Estimated travel time minutes").value, 12.0)
+        submit(estimated_travel_time_minutes=30.0)
+        submit(estimated_travel_time_minutes=6.0)
+
     def test_request_validation(self):
         sample = sample_request()
         validate_request(sample)
